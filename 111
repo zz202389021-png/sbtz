@@ -1,0 +1,411 @@
+// WPS表格 JS宏：功能一 + 功能二
+
+var SUMMARY_SHEET_NAME = "合并汇总表";
+
+function createAllButtons() {
+    createMergeButton();
+    createDeviceCodeButton();
+}
+
+function createMergeButton() {
+    var sheet = Application.ActiveSheet;
+
+    var btn = sheet.Shapes.AddShape(5, 30, 30, 180, 40);
+    btn.Name = "btn_merge_excel_files";
+    btn.TextFrame.Characters().Text = "合并Excel文件";
+    btn.OnAction = "mergeExcelFiles";
+
+    alert("功能一按钮已生成。");
+}
+
+function createDeviceCodeButton() {
+    var sheet = Application.ActiveSheet;
+
+    var btn = sheet.Shapes.AddShape(5, 30, 85, 200, 40);
+    btn.Name = "btn_extract_device_code";
+    btn.TextFrame.Characters().Text = "提取设备编码子表";
+    btn.OnAction = "extractDeviceCodeSubTable";
+
+    alert("功能二按钮已生成。");
+}
+
+// ===============================
+// 功能一：选择多个Excel文件并合并
+// ===============================
+
+function mergeExcelFiles() {
+    var fileList = selectExcelFiles();
+
+    if (!fileList || fileList.length === 0) {
+        return;
+    }
+
+    var targetBook = Application.ActiveWorkbook;
+    var resultSheet = targetBook.Worksheets.Add();
+
+    resultSheet.Name = getNewSheetName(SUMMARY_SHEET_NAME);
+
+    var targetRow = 1;
+    var fileCount = 0;
+    var isFirstFile = true;
+
+    Application.ScreenUpdating = false;
+    Application.DisplayAlerts = false;
+
+    try {
+        for (var i = 0; i < fileList.length; i++) {
+            var filePath = fileList[i];
+
+            if (!isExcelFile(filePath)) {
+                continue;
+            }
+
+            if (filePath === targetBook.FullName) {
+                continue;
+            }
+
+            var sourceBook = Application.Workbooks.Open(filePath);
+            var sourceSheet = sourceBook.Worksheets.Item(1);
+            var usedRange = sourceSheet.UsedRange;
+
+            var rowCount = usedRange.Rows.Count;
+            var colCount = usedRange.Columns.Count;
+
+            if (rowCount > 0 && colCount > 0) {
+                var startRow = 1;
+
+                if (!isFirstFile) {
+                    startRow = 2;
+                }
+
+                var copyRowCount = rowCount - startRow + 1;
+
+                if (copyRowCount > 0) {
+                    var sourceRange = sourceSheet.Range(
+                        sourceSheet.Cells.Item(startRow, 1),
+                        sourceSheet.Cells.Item(rowCount, colCount)
+                    );
+
+                    var targetRange = resultSheet.Range(
+                        resultSheet.Cells.Item(targetRow, 1),
+                        resultSheet.Cells.Item(targetRow + copyRowCount - 1, colCount)
+                    );
+
+                    targetRange.Value2 = sourceRange.Value2;
+
+                    targetRow = targetRow + copyRowCount;
+                    fileCount = fileCount + 1;
+                    isFirstFile = false;
+                }
+            }
+
+            sourceBook.Close(false);
+        }
+
+        resultSheet.Columns.AutoFit();
+
+        alert("合并完成，共合并 " + fileCount + " 个Excel文件。");
+    } catch (e) {
+        alert("合并失败：" + e.message);
+    }
+
+    Application.DisplayAlerts = true;
+    Application.ScreenUpdating = true;
+}
+
+function selectExcelFiles() {
+    var dialog = Application.FileDialog(3);
+
+    dialog.Title = "请选择需要合并的Excel文件";
+    dialog.AllowMultiSelect = true;
+
+    if (dialog.Show() !== -1) {
+        return [];
+    }
+
+    var files = [];
+
+    for (var i = 1; i <= dialog.SelectedItems.Count; i++) {
+        files.push(dialog.SelectedItems.Item(i));
+    }
+
+    return files;
+}
+
+function isExcelFile(filePath) {
+    var lower = String(filePath).toLowerCase();
+
+    if (lower.indexOf("~$") >= 0) {
+        return false;
+    }
+
+    if (rightText(lower, 4) === ".xls") {
+        return true;
+    }
+
+    if (rightText(lower, 5) === ".xlsx") {
+        return true;
+    }
+
+    if (rightText(lower, 5) === ".xlsm") {
+        return true;
+    }
+
+    return false;
+}
+
+// ===============================
+// 功能二：提取设备编码形成子表
+// ===============================
+
+function extractDeviceCodeSubTable() {
+    var sourceSheet = Application.ActiveSheet;
+    var sourceRange = null;
+
+    try {
+        sourceRange = Application.Selection;
+
+        if (sourceRange.Rows.Count < 2 || sourceRange.Columns.Count < 2) {
+            sourceRange = null;
+        }
+    } catch (e) {
+        sourceRange = null;
+    }
+
+    if (sourceRange === null) {
+        sourceSheet = getSheetByName(SUMMARY_SHEET_NAME);
+
+        if (sourceSheet === null) {
+            alert("没有选中有效数据区域，也没有找到“" + SUMMARY_SHEET_NAME + "”。");
+            return;
+        }
+
+        sourceRange = sourceSheet.UsedRange;
+    }
+
+    var startRow = sourceRange.Row;
+    var startCol = sourceRange.Column;
+    var rowCount = sourceRange.Rows.Count;
+    var colCount = sourceRange.Columns.Count;
+
+    var nameCol = -1;
+    var codeCol = -1;
+
+    for (var c = 1; c <= colCount; c++) {
+        var header = getCellText(sourceSheet.Cells.Item(startRow, startCol + c - 1).Value2);
+        var simpleHeader = simplifyText(header);
+
+        if (nameCol === -1) {
+            if (
+                simpleHeader.indexOf("设备名称") >= 0 ||
+                simpleHeader.indexOf("设备名") >= 0 ||
+                simpleHeader === "名称"
+            ) {
+                nameCol = c;
+            }
+        }
+
+        if (codeCol === -1) {
+            if (
+                simpleHeader.indexOf("设备编码") >= 0 ||
+                simpleHeader.indexOf("设备编号") >= 0 ||
+                simpleHeader.indexOf("设备号") >= 0 ||
+                simpleHeader.indexOf("资产编码") >= 0 ||
+                simpleHeader === "编码" ||
+                simpleHeader === "编号"
+            ) {
+                codeCol = c;
+            }
+        }
+    }
+
+    if (nameCol === -1) {
+        nameCol = askColumnNumber(sourceSheet, startRow, startCol, colCount, "设备名称");
+
+        if (nameCol === -1) {
+            return;
+        }
+    }
+
+    if (codeCol === -1) {
+        codeCol = askColumnNumber(sourceSheet, startRow, startCol, colCount, "设备编码");
+
+        if (codeCol === -1) {
+            return;
+        }
+    }
+
+    var workbook = Application.ActiveWorkbook;
+    var resultSheet = workbook.Worksheets.Add();
+
+    resultSheet.Name = getNewSheetName("设备编码子表");
+
+    resultSheet.Cells.Item(1, 1).Value2 = "设备名称";
+    resultSheet.Cells.Item(1, 2).Value2 = "设备编码";
+
+    var usedCodes = {};
+    var targetRow = 2;
+    var count = 0;
+
+    Application.ScreenUpdating = false;
+    Application.DisplayAlerts = false;
+
+    try {
+        for (var r = 2; r <= rowCount; r++) {
+            var deviceName = getCellText(
+                sourceSheet.Cells.Item(startRow + r - 1, startCol + nameCol - 1).Value2
+            );
+
+            var deviceCode = getCellText(
+                sourceSheet.Cells.Item(startRow + r - 1, startCol + codeCol - 1).Value2
+            );
+
+            if (deviceCode === "") {
+                continue;
+            }
+
+            if (usedCodes[deviceCode] === true) {
+                continue;
+            }
+
+            usedCodes[deviceCode] = true;
+
+            resultSheet.Cells.Item(targetRow, 1).Value2 = deviceName;
+            resultSheet.Cells.Item(targetRow, 2).Value2 = deviceCode;
+
+            targetRow = targetRow + 1;
+            count = count + 1;
+        }
+
+        resultSheet.Columns.AutoFit();
+
+        alert("设备编码子表生成完成，共提取 " + count + " 条唯一设备编码。");
+    } catch (e) {
+        alert("提取失败：" + e.message);
+    }
+
+    Application.DisplayAlerts = true;
+    Application.ScreenUpdating = true;
+}
+
+// ===============================
+// 通用工具函数
+// ===============================
+
+function askColumnNumber(sheet, startRow, startCol, colCount, title) {
+    var br = String.fromCharCode(10);
+    var msg = "未识别到【" + title + "】列，请输入列序号：" + br;
+
+    for (var i = 1; i <= colCount; i++) {
+        msg = msg + i + "：" + getCellText(sheet.Cells.Item(startRow, startCol + i - 1).Value2) + br;
+    }
+
+var input = getUserInput(msg, "");
+
+    if (input === null || input === "") {
+        alert("未选择列，操作取消。");
+        return -1;
+    }
+
+    var number = parseInt(input, 10);
+
+    if (isNaN(number) || number < 1 || number > colCount) {
+        alert("列序号无效。");
+        return -1;
+    }
+
+    return number;
+}
+
+function getCellText(value) {
+    if (value === null || value === undefined) {
+        return "";
+    }
+
+    var text = String(value);
+
+    while (text.length > 0 && isSpace(text.charAt(0))) {
+        text = text.substring(1);
+    }
+
+    while (text.length > 0 && isSpace(text.charAt(text.length - 1))) {
+        text = text.substring(0, text.length - 1);
+    }
+
+    return text;
+}
+
+function isSpace(ch) {
+    if (ch === " ") {
+        return true;
+    }
+
+    if (ch === "　") {
+        return true;
+    }
+
+    return false;
+}
+
+function simplifyText(text) {
+    text = getCellText(text);
+    text = replaceText(text, " ", "");
+    text = replaceText(text, "　", "");
+    text = replaceText(text, ":", "");
+    text = replaceText(text, "：", "");
+    return text.toLowerCase();
+}
+
+function replaceText(text, oldText, newText) {
+    while (text.indexOf(oldText) >= 0) {
+        text = text.replace(oldText, newText);
+    }
+
+    return text;
+}
+
+function getSheetByName(sheetName) {
+    try {
+        return Application.ActiveWorkbook.Worksheets.Item(sheetName);
+    } catch (e) {
+        return null;
+    }
+}
+
+function getNewSheetName(baseName) {
+    var name = baseName;
+    var index = 1;
+
+    while (getSheetByName(name) !== null) {
+        name = baseName + index;
+        index = index + 1;
+    }
+
+    return name;
+}
+
+function rightText(text, count) {
+    if (text.length < count) {
+        return text;
+    }
+
+    return text.substring(text.length - count);
+}
+function getUserInput(message, defaultValue) {
+    try {
+        if (Application.InputBox) {
+            return Application.InputBox(message, "请选择列", defaultValue);
+        }
+    } catch (e) {
+    }
+
+    try {
+        if (typeof InputBox !== "undefined") {
+            return InputBox(message, "请选择列", defaultValue);
+        }
+    } catch (e2) {
+    }
+
+    alert("当前 WPS JS 宏环境不支持输入框。\n请把表头改成“设备名称”和“设备编码”后再运行。");
+    return "";
+}
