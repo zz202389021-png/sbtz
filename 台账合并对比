@@ -1,0 +1,1174 @@
+// WPS表格 JS宏：设备台账合并、编码提取、差异对比、差异完整信息提取
+
+var SUMMARY_SHEET_NAME = "合并汇总表";
+var DEVICE_SUB_SHEET_NAME = "设备编码子表";
+var COMPARE_SHEET_NAME = "对比差异表";
+var DIFF_FULL_INFO_SHEET_NAME = "差异设备完整信息表";
+
+function createAllButtons() {
+    createMergeButton();
+    createDeviceCodeButton();
+    createCompareButton();
+    removeShapeByName(Application.ActiveSheet, "btn_extract_diff_full_info");
+}
+
+function createMergeButton() {
+    var sheet = Application.ActiveSheet;
+    var btn = sheet.Shapes.AddShape(5, 30, 30, 180, 40);
+
+    btn.Name = "btn_merge_excel_files";
+    btn.TextFrame.Characters().Text = "合并Excel文件";
+    btn.OnAction = "mergeExcelFiles";
+
+    alert("功能一按钮已生成。");
+}
+
+function createDeviceCodeButton() {
+    var sheet = Application.ActiveSheet;
+    var btn = sheet.Shapes.AddShape(5, 30, 85, 200, 40);
+
+    btn.Name = "btn_extract_device_code";
+    btn.TextFrame.Characters().Text = "提取设备编码子表";
+    btn.OnAction = "extractDeviceCodeSubTable";
+
+    alert("功能二按钮已生成。");
+}
+
+function createCompareButton() {
+    var sheet = Application.ActiveSheet;
+    var btn = sheet.Shapes.AddShape(5, 30, 140, 220, 40);
+
+    btn.Name = "btn_compare_device_code";
+    btn.TextFrame.Characters().Text = "子表原表差异对比";
+    btn.OnAction = "compareDeviceCodeSubTable";
+
+    alert("功能三按钮已生成。");
+}
+
+function createDiffFullInfoButton() {
+    alert("差异完整信息提取已合并到功能三，请直接运行“子表原表差异对比”。");
+}
+
+// ===============================
+// 功能一：选择多个Excel文件并合并，只保留一个字段表头
+// ===============================
+
+function mergeExcelFiles() {
+    var fileList = selectExcelFiles();
+
+    if (!fileList || fileList.length === 0) {
+        return;
+    }
+
+    var targetBook = Application.ActiveWorkbook;
+    var resultSheet = targetBook.Worksheets.Add();
+
+    resultSheet.Name = getNewSheetNameInWorkbook(targetBook, SUMMARY_SHEET_NAME);
+
+    var targetRow = 1;
+    var fileCount = 0;
+    var dataRowCount = 0;
+    var isFirstFile = true;
+    var resultCodeCol = -1;
+
+    Application.ScreenUpdating = false;
+    Application.DisplayAlerts = false;
+
+    try {
+        for (var i = 0; i < fileList.length; i++) {
+            var filePath = fileList[i];
+
+            if (!isExcelFile(filePath)) {
+                continue;
+            }
+
+            if (filePath === targetBook.FullName) {
+                continue;
+            }
+
+            var sourceBook = null;
+
+            try {
+                sourceBook = Application.Workbooks.Open(filePath);
+                var sourceSheet = sourceBook.Worksheets.Item(1);
+                var usedRange = getSmartUsedRange(sourceSheet);
+
+                var rowCount = usedRange.Rows.Count;
+                var colCount = usedRange.Columns.Count;
+                var startCol = usedRange.Column;
+                var headerRow = findDeviceHeaderRow(sourceSheet, usedRange.Row, startCol, rowCount, colCount);
+
+                if (headerRow === -1) {
+                    sourceBook.Close(false);
+                    continue;
+                }
+
+                var codeColOffset = findBestDeviceCodeCol(sourceSheet, headerRow, startCol, colCount);
+                var sourceCodeCol = -1;
+
+                if (codeColOffset !== -1) {
+                    sourceCodeCol = startCol + codeColOffset - 1;
+                    if (resultCodeCol === -1) {
+                        resultCodeCol = codeColOffset;
+                    }
+                }
+
+                var startRow = headerRow;
+
+                if (!isFirstFile) {
+                    startRow = headerRow + 1;
+                }
+
+                var endRow = usedRange.Row + rowCount - 1;
+                var copyRowCount = endRow - startRow + 1;
+
+                if (copyRowCount > 0) {
+                    var sourceRange = sourceSheet.Range(
+                        sourceSheet.Cells.Item(startRow, startCol),
+                        sourceSheet.Cells.Item(endRow, startCol + colCount - 1)
+                    );
+
+                    var targetRange = resultSheet.Range(
+                        resultSheet.Cells.Item(targetRow, 1),
+                        resultSheet.Cells.Item(targetRow + copyRowCount - 1, colCount)
+                    );
+
+                    if (resultCodeCol !== -1) {
+                        setColumnAsText(resultSheet, resultCodeCol);
+                    }
+
+                    targetRange.Value2 = sourceRange.Value2;
+
+                    if (isFirstFile) {
+                        copyHeaderFormatOnly(sourceSheet, headerRow, startCol, colCount, resultSheet, targetRow, 1);
+                    }
+
+                    if (sourceCodeCol !== -1) {
+                        rewriteCodeColumnWithDisplayedText(sourceSheet, startRow, sourceCodeCol, resultSheet, targetRow, resultCodeCol, copyRowCount);
+                    }
+
+                    targetRow = targetRow + copyRowCount;
+                    dataRowCount = dataRowCount + copyRowCount;
+                    fileCount = fileCount + 1;
+                    isFirstFile = false;
+                }
+
+                sourceBook.Close(false);
+            } catch (innerError) {
+                if (sourceBook !== null) {
+                    sourceBook.Close(false);
+                }
+            }
+        }
+
+        if (resultCodeCol !== -1) {
+            setColumnAsText(resultSheet, resultCodeCol);
+        }
+
+        alert("合并完成，共合并 " + fileCount + " 个Excel文件，结果表只保留一个字段表头。");
+    } catch (e) {
+        alert("合并失败：" + e.message);
+    } finally {
+        Application.DisplayAlerts = true;
+        Application.ScreenUpdating = true;
+    }
+}
+
+function selectExcelFiles() {
+    var dialog = Application.FileDialog(3);
+
+    dialog.Title = "请选择需要合并的Excel文件";
+    dialog.AllowMultiSelect = true;
+
+    if (dialog.Show() !== -1) {
+        return [];
+    }
+
+    var files = [];
+
+    for (var i = 1; i <= dialog.SelectedItems.Count; i++) {
+        files.push(dialog.SelectedItems.Item(i));
+    }
+
+    return files;
+}
+
+// ===============================
+// 功能二：提取设备名称和设备编码子表
+// ===============================
+
+function extractDeviceCodeSubTable() {
+    var targetBook = Application.ActiveWorkbook;
+    var sourceSheet = Application.ActiveSheet;
+    var sourceRange = getSmartUsedRange(sourceSheet);
+    var table = readDeviceTable(sourceSheet, sourceRange);
+
+    if (table === null) {
+        sourceSheet = getSheetByNameInWorkbook(targetBook, SUMMARY_SHEET_NAME);
+
+        if (sourceSheet !== null) {
+            sourceRange = getSmartUsedRange(sourceSheet);
+            table = readDeviceTable(sourceSheet, sourceRange);
+        }
+    }
+
+    if (table === null) {
+        alert("未识别到“设备名称/设备编码”列，请先切到原始数据表或运行合并功能生成“" + SUMMARY_SHEET_NAME + "”。");
+        return;
+    }
+
+    var resultSheet = targetBook.Worksheets.Add();
+
+    resultSheet.Name = getNewSheetNameInWorkbook(targetBook, DEVICE_SUB_SHEET_NAME);
+    setColumnAsText(resultSheet, 2);
+
+    resultSheet.Cells.Item(1, 1).Value2 = "设备名称";
+    resultSheet.Cells.Item(1, 2).Value2 = "设备编码";
+
+    for (var i = 0; i < table.rows.length; i++) {
+        resultSheet.Cells.Item(i + 2, 1).Value2 = table.rows[i].name;
+        resultSheet.Cells.Item(i + 2, 2).Value2 = table.rows[i].code;
+    }
+
+    alert("设备编码子表生成完成，共提取 " + table.rows.length + " 行设备编码数据。");
+}
+
+// ===============================
+// 功能三：选择原始台账文件，与设备编码子表做差异对比
+// ===============================
+
+function compareDeviceCodeSubTable() {
+    var targetBook = Application.ActiveWorkbook;
+    var subSheet = getSheetByNameInWorkbook(targetBook, DEVICE_SUB_SHEET_NAME);
+
+    if (subSheet === null) {
+        alert("未找到“" + DEVICE_SUB_SHEET_NAME + "”，请先运行功能二。");
+        return;
+    }
+
+    var filePath = selectOneExcelFile("请选择原始台账Excel文件");
+
+    if (filePath === "") {
+        return;
+    }
+
+    var sourceBook = null;
+
+    Application.ScreenUpdating = false;
+    Application.DisplayAlerts = false;
+
+    try {
+        sourceBook = Application.Workbooks.Open(filePath);
+
+        var originalSheet = sourceBook.Worksheets.Item(1);
+        var originalRange = getSmartUsedRange(originalSheet);
+        var subTable = readDeviceTable(subSheet, getSmartUsedRange(subSheet));
+        var originalTable = readDeviceTable(originalSheet, originalRange);
+        var originalFull = readFullDeviceTable(originalSheet, originalRange, "原表");
+
+        if (subTable === null) {
+            sourceBook.Close(false);
+            alert("设备编码子表中未识别到设备名称/设备编码列。");
+            return;
+        }
+
+        if (originalTable === null) {
+            sourceBook.Close(false);
+            alert("选择的原始台账文件中未识别到设备名称/设备编码列。");
+            return;
+        }
+
+        if (originalFull === null) {
+            sourceBook.Close(false);
+            alert("选择的原始台账文件中未识别到完整设备编码列。");
+            return;
+        }
+
+        var compareSheet = targetBook.Worksheets.Add();
+        compareSheet.Name = getNewSheetNameInWorkbook(targetBook, COMPARE_SHEET_NAME);
+
+        buildDeviceCompareSheet(subTable, originalTable, compareSheet);
+
+        var summaryFull = null;
+        var summarySheet = getSheetByNameInWorkbook(targetBook, SUMMARY_SHEET_NAME);
+
+        if (summarySheet !== null) {
+            summaryFull = readFullDeviceTable(summarySheet, getSmartUsedRange(summarySheet), "合并汇总表");
+        }
+
+        var diffList = readDiffKeysFromCompareSheet(compareSheet);
+        var fullInfoSheet = targetBook.Worksheets.Add();
+        fullInfoSheet.Name = getNewSheetNameInWorkbook(targetBook, DIFF_FULL_INFO_SHEET_NAME);
+
+        writeDiffFullInfoSheet(fullInfoSheet, diffList, originalFull, summaryFull);
+
+        sourceBook.Close(false);
+
+        alert(
+            "对比和差异完整信息提取完成。\n" +
+            "子表：" + subTable.rows.length + " 行\n" +
+            "原表：" + originalTable.rows.length + " 行\n" +
+            "差异：" + diffList.length + " 条\n" +
+            "已生成：“" + compareSheet.Name + "”和“" + fullInfoSheet.Name + "”。"
+        );
+
+    } catch (e) {
+        if (sourceBook !== null) {
+            sourceBook.Close(false);
+        }
+
+        alert("对比失败：" + e.message);
+    } finally {
+        Application.DisplayAlerts = true;
+        Application.ScreenUpdating = true;
+    }
+}
+
+function selectOneExcelFile(titleText) {
+    var dialog = Application.FileDialog(3);
+
+    dialog.Title = titleText;
+    dialog.AllowMultiSelect = false;
+
+    if (dialog.Show() !== -1) {
+        return "";
+    }
+
+    return dialog.SelectedItems.Item(1);
+}
+
+function buildDeviceCompareSheet(subTable, originalTable, resultSheet) {
+    var row = 1;
+    var commonCount = 0;
+    var onlySubCount = 0;
+    var onlyOriginalCount = 0;
+    var subCounts = countRowsByKey(subTable.rows);
+    var originalCounts = countRowsByKey(originalTable.rows);
+    var subSeen = {};
+    var originalSeen = {};
+
+    setColumnAsText(resultSheet, 2);
+    setColumnAsText(resultSheet, 4);
+
+    resultSheet.Cells.Item(row, 1).Value2 = "子表设备名称";
+    resultSheet.Cells.Item(row, 2).Value2 = "子表设备编码";
+    resultSheet.Cells.Item(row, 3).Value2 = "原表设备名称";
+    resultSheet.Cells.Item(row, 4).Value2 = "原表设备编码";
+    resultSheet.Cells.Item(row, 5).Value2 = "对比结果";
+    row = row + 1;
+
+    for (var i = 0; i < subTable.rows.length; i++) {
+        var subRow = subTable.rows[i];
+        var subKey = subRow.key;
+        var subIndex = increaseCounter(subSeen, subKey);
+
+        if (subIndex <= getCount(originalCounts, subKey)) {
+            var originalMatchedRow = getRowByOccurrence(originalTable.rows, subKey, subIndex);
+
+            resultSheet.Cells.Item(row, 1).Value2 = subRow.name;
+            resultSheet.Cells.Item(row, 2).Value2 = subRow.code;
+            resultSheet.Cells.Item(row, 3).Value2 = originalMatchedRow.name;
+            resultSheet.Cells.Item(row, 4).Value2 = originalMatchedRow.code;
+            resultSheet.Cells.Item(row, 5).Value2 = "两表共有";
+
+            row = row + 1;
+            commonCount = commonCount + 1;
+        }
+    }
+
+    row = row + 1;
+    resultSheet.Cells.Item(row, 1).Value2 = "以下为差异数据";
+    row = row + 1;
+
+    resultSheet.Cells.Item(row, 1).Value2 = "子表设备名称";
+    resultSheet.Cells.Item(row, 2).Value2 = "子表设备编码";
+    resultSheet.Cells.Item(row, 3).Value2 = "原表设备名称";
+    resultSheet.Cells.Item(row, 4).Value2 = "原表设备编码";
+    resultSheet.Cells.Item(row, 5).Value2 = "数据来源";
+    row = row + 1;
+
+    subSeen = {};
+
+    for (var s = 0; s < subTable.rows.length; s++) {
+        var onlySubRow = subTable.rows[s];
+        var onlySubKey = onlySubRow.key;
+        var onlySubIndex = increaseCounter(subSeen, onlySubKey);
+
+        if (onlySubIndex > getCount(originalCounts, onlySubKey)) {
+            resultSheet.Cells.Item(row, 1).Value2 = onlySubRow.name;
+            resultSheet.Cells.Item(row, 2).Value2 = onlySubRow.code;
+
+            if (getCount(originalCounts, onlySubKey) > 0) {
+                resultSheet.Cells.Item(row, 5).Value2 = "子表重复多余";
+            } else {
+                resultSheet.Cells.Item(row, 5).Value2 = "仅子表有";
+            }
+
+            row = row + 1;
+            onlySubCount = onlySubCount + 1;
+        }
+    }
+
+    for (var o = 0; o < originalTable.rows.length; o++) {
+        var onlyOriginalRow = originalTable.rows[o];
+        var onlyOriginalKey = onlyOriginalRow.key;
+        var onlyOriginalIndex = increaseCounter(originalSeen, onlyOriginalKey);
+
+        if (onlyOriginalIndex > getCount(subCounts, onlyOriginalKey)) {
+            resultSheet.Cells.Item(row, 3).Value2 = onlyOriginalRow.name;
+            resultSheet.Cells.Item(row, 4).Value2 = onlyOriginalRow.code;
+            resultSheet.Cells.Item(row, 5).Value2 = "仅原表有";
+
+            row = row + 1;
+            onlyOriginalCount = onlyOriginalCount + 1;
+        }
+    }
+
+    row = row + 1;
+    resultSheet.Cells.Item(row, 1).Value2 = "统计";
+    resultSheet.Cells.Item(row, 2).Value2 = "两表共有：" + commonCount;
+    resultSheet.Cells.Item(row, 3).Value2 = "子表多余/仅子表有：" + onlySubCount;
+    resultSheet.Cells.Item(row, 4).Value2 = "仅原表有：" + onlyOriginalCount;
+}
+
+function countRowsByKey(rows) {
+    var counts = {};
+
+    for (var i = 0; i < rows.length; i++) {
+        increaseCounter(counts, rows[i].key);
+    }
+
+    return counts;
+}
+
+function increaseCounter(counter, key) {
+    if (!counter[key]) {
+        counter[key] = 0;
+    }
+
+    counter[key] = counter[key] + 1;
+    return counter[key];
+}
+
+function getCount(counter, key) {
+    if (!counter[key]) {
+        return 0;
+    }
+
+    return counter[key];
+}
+
+function getRowByOccurrence(rows, key, occurrence) {
+    var count = 0;
+
+    for (var i = 0; i < rows.length; i++) {
+        if (rows[i].key === key) {
+            count = count + 1;
+
+            if (count === occurrence) {
+                return rows[i];
+            }
+        }
+    }
+
+    return {
+        name: "",
+        code: "",
+        key: key
+    };
+}
+
+function getFullRecordByOccurrence(fullTable, key, occurrence) {
+    if (fullTable === null || fullTable === undefined || !fullTable.rowsByKey) {
+        return null;
+    }
+
+    if (!fullTable.rowsByKey[key]) {
+        return null;
+    }
+
+    if (occurrence < 1) {
+        occurrence = 1;
+    }
+
+    if (occurrence > fullTable.rowsByKey[key].length) {
+        occurrence = fullTable.rowsByKey[key].length;
+    }
+
+    return fullTable.rowsByKey[key][occurrence - 1];
+}
+
+// ===============================
+// 功能四：从差异表回查完整行信息
+// ===============================
+
+function extractDiffFullInfo() {
+    var targetBook = Application.ActiveWorkbook;
+    var compareSheet = getLatestSheetByBaseName(targetBook, COMPARE_SHEET_NAME);
+
+    if (compareSheet === null) {
+        alert("未找到“" + COMPARE_SHEET_NAME + "”，请先运行功能三。");
+        return;
+    }
+
+    var filePath = selectOneExcelFile("请选择用于回查完整信息的原始台账Excel文件");
+
+    if (filePath === "") {
+        return;
+    }
+
+    var sourceBook = null;
+
+    Application.ScreenUpdating = false;
+    Application.DisplayAlerts = false;
+
+    try {
+        sourceBook = Application.Workbooks.Open(filePath);
+        var originalSheet = sourceBook.Worksheets.Item(1);
+        var originalFull = readFullDeviceTable(originalSheet, getSmartUsedRange(originalSheet), "原表");
+
+        if (originalFull === null) {
+            sourceBook.Close(false);
+            alert("选择的原始台账文件中未识别到设备编码列。");
+            return;
+        }
+
+        var summaryFull = null;
+        var summarySheet = getSheetByNameInWorkbook(targetBook, SUMMARY_SHEET_NAME);
+
+        if (summarySheet !== null) {
+            summaryFull = readFullDeviceTable(summarySheet, getSmartUsedRange(summarySheet), "子表来源");
+        }
+
+        var diffList = readDiffKeysFromCompareSheet(compareSheet);
+
+        if (diffList.length === 0) {
+            sourceBook.Close(false);
+            alert("对比差异表中没有识别到差异设备编码。");
+            return;
+        }
+
+        var resultSheet = targetBook.Worksheets.Add();
+        resultSheet.Name = getNewSheetNameInWorkbook(targetBook, DIFF_FULL_INFO_SHEET_NAME);
+
+        writeDiffFullInfoSheet(resultSheet, diffList, originalFull, summaryFull);
+
+        sourceBook.Close(false);
+
+        alert("差异设备完整信息提取完成，共处理 " + diffList.length + " 条差异编码。");
+    } catch (e) {
+        if (sourceBook !== null) {
+            sourceBook.Close(false);
+        }
+
+        alert("提取差异完整信息失败：" + e.message);
+    } finally {
+        Application.DisplayAlerts = true;
+        Application.ScreenUpdating = true;
+    }
+}
+
+function readDiffKeysFromCompareSheet(compareSheet) {
+    var usedRange = getSmartUsedRange(compareSheet);
+    var startRow = usedRange.Row;
+    var rowCount = usedRange.Rows.Count;
+    var endRow = startRow + rowCount - 1;
+    var list = [];
+    var sourceSeen = {};
+
+    for (var r = startRow + 1; r <= endRow; r++) {
+        var marker = getCellText(compareSheet.Cells.Item(r, 5).Value2);
+        var code = "";
+
+        if (marker === "仅子表有" || marker === "子表重复多余") {
+            code = getCellDisplayText(compareSheet.Cells.Item(r, 2));
+        } else if (marker === "仅原表有") {
+            code = getCellDisplayText(compareSheet.Cells.Item(r, 4));
+        } else {
+            continue;
+        }
+
+        var key = normalizeDeviceCode(code);
+
+        if (key === "") {
+            continue;
+        }
+
+        list.push({
+            key: key,
+            code: code,
+            diffSource: marker,
+            occurrence: increaseCounter(sourceSeen, marker + "|" + key)
+        });
+    }
+
+    return list;
+}
+
+function writeDiffFullInfoSheet(resultSheet, diffList, originalFull, summaryFull) {
+    var headers = originalFull.headers;
+    var headerOffset = 3;
+    var row = 1;
+
+    resultSheet.Cells.Item(row, 1).Value2 = "差异来源";
+    resultSheet.Cells.Item(row, 2).Value2 = "回查来源";
+
+    for (var h = 0; h < headers.length; h++) {
+        resultSheet.Cells.Item(row, h + headerOffset).Value2 = headers[h];
+    }
+
+    var outputCodeCol = originalFull.codeColOffset + headerOffset - 1;
+    setColumnAsText(resultSheet, outputCodeCol);
+
+    row = row + 1;
+
+    if (diffList.length === 0) {
+        resultSheet.Cells.Item(row, 1).Value2 = "无差异数据";
+        return;
+    }
+
+    for (var i = 0; i < diffList.length; i++) {
+        var item = diffList[i];
+        var record = null;
+        var lookupSource = "";
+
+        if (item.diffSource === "仅原表有") {
+            record = getFullRecordByOccurrence(originalFull, item.key, item.occurrence);
+            lookupSource = "原表";
+        } else if (summaryFull !== null) {
+            record = getFullRecordByOccurrence(summaryFull, item.key, item.occurrence);
+            lookupSource = "合并汇总表";
+        }
+
+        if (record === null || record === undefined) {
+            record = getFullRecordByOccurrence(originalFull, item.key, item.occurrence);
+            lookupSource = "原表";
+        }
+
+        if ((record === null || record === undefined) && summaryFull !== null) {
+            record = getFullRecordByOccurrence(summaryFull, item.key, item.occurrence);
+            lookupSource = "合并汇总表";
+        }
+
+        resultSheet.Cells.Item(row, 1).Value2 = item.diffSource;
+        resultSheet.Cells.Item(row, 2).Value2 = record ? lookupSource : "未找到完整行";
+
+        if (record) {
+            for (var c = 0; c < record.values.length; c++) {
+                resultSheet.Cells.Item(row, c + headerOffset).Value2 = record.values[c];
+            }
+        } else {
+            resultSheet.Cells.Item(row, outputCodeCol).Value2 = item.code;
+        }
+
+        row = row + 1;
+    }
+}
+
+// ===============================
+// 通用读取设备表逻辑
+// ===============================
+
+function readDeviceTable(sheet, range) {
+    var startRow = range.Row;
+    var startCol = range.Column;
+    var rowCount = range.Rows.Count;
+    var colCount = range.Columns.Count;
+
+    var headerRow = findDeviceHeaderRow(sheet, startRow, startCol, rowCount, colCount);
+
+    if (headerRow === -1) {
+        return null;
+    }
+
+    var nameCol = findBestDeviceNameCol(sheet, headerRow, startCol, colCount);
+    var codeCol = findBestDeviceCodeCol(sheet, headerRow, startCol, colCount);
+
+    if (nameCol === -1 || codeCol === -1) {
+        return null;
+    }
+
+    var map = {};
+    var order = [];
+    var rows = [];
+    var endRow = startRow + rowCount - 1;
+    var absoluteNameCol = startCol + nameCol - 1;
+    var absoluteCodeCol = startCol + codeCol - 1;
+
+    for (var r = headerRow + 1; r <= endRow; r++) {
+        var name = getCellText(sheet.Cells.Item(r, absoluteNameCol).Value2);
+        var code = getCellDisplayText(sheet.Cells.Item(r, absoluteCodeCol));
+        var key = normalizeDeviceCode(code);
+
+        if (key === "") {
+            continue;
+        }
+
+        rows.push({
+            name: name,
+            code: code,
+            key: key
+        });
+
+        if (!map[key]) {
+            map[key] = {
+                name: name,
+                code: code,
+                key: key
+            };
+
+            order.push(key);
+        }
+    }
+
+    return {
+        map: map,
+        order: order,
+        rows: rows,
+        headerRow: headerRow,
+        codeColOffset: codeCol
+    };
+}
+
+function readFullDeviceTable(sheet, range, sourceName) {
+    var startRow = range.Row;
+    var startCol = range.Column;
+    var rowCount = range.Rows.Count;
+    var colCount = range.Columns.Count;
+
+    var headerRow = findDeviceHeaderRow(sheet, startRow, startCol, rowCount, colCount);
+
+    if (headerRow === -1) {
+        return null;
+    }
+
+    var codeCol = findBestDeviceCodeCol(sheet, headerRow, startCol, colCount);
+
+    if (codeCol === -1) {
+        return null;
+    }
+
+    var headers = [];
+    var map = {};
+    var order = [];
+    var rows = [];
+    var rowsByKey = {};
+    var endRow = startRow + rowCount - 1;
+    var absoluteCodeCol = startCol + codeCol - 1;
+
+    for (var h = 0; h < colCount; h++) {
+        headers.push(getCellText(sheet.Cells.Item(headerRow, startCol + h).Value2));
+    }
+
+    for (var r = headerRow + 1; r <= endRow; r++) {
+        var code = getCellDisplayText(sheet.Cells.Item(r, absoluteCodeCol));
+        var key = normalizeDeviceCode(code);
+
+        if (key === "") {
+            continue;
+        }
+
+        var values = [];
+
+        for (var c = 0; c < colCount; c++) {
+            var cell = sheet.Cells.Item(r, startCol + c);
+
+            if (c + 1 === codeCol) {
+                values.push(getCellDisplayText(cell));
+            } else {
+                values.push(cell.Value2);
+            }
+        }
+
+        var record = {
+            key: key,
+            code: code,
+            values: values,
+            sourceName: sourceName
+        };
+
+        rows.push(record);
+
+        if (!rowsByKey[key]) {
+            rowsByKey[key] = [];
+        }
+
+        rowsByKey[key].push(record);
+
+        if (!map[key]) {
+            map[key] = record;
+            order.push(key);
+        }
+    }
+
+    return {
+        headers: headers,
+        map: map,
+        order: order,
+        rows: rows,
+        rowsByKey: rowsByKey,
+        codeColOffset: codeCol
+    };
+}
+
+function findDeviceHeaderRow(sheet, startRow, startCol, rowCount, colCount) {
+    var maxRows = rowCount;
+
+    if (maxRows > 30) {
+        maxRows = 30;
+    }
+
+    var bestRow = -1;
+    var bestScore = 0;
+
+    for (var r = 0; r < maxRows; r++) {
+        var rowIndex = startRow + r;
+        var nameScore = 0;
+        var codeScore = 0;
+
+        for (var c = 1; c <= colCount; c++) {
+            var text = simplifyText(sheet.Cells.Item(rowIndex, startCol + c - 1).Value2);
+            var ns = getNameHeaderScore(text);
+            var cs = getCodeHeaderScore(text);
+
+            if (ns > nameScore) {
+                nameScore = ns;
+            }
+
+            if (cs > codeScore) {
+                codeScore = cs;
+            }
+        }
+
+        if (nameScore > 0 && codeScore > 0) {
+            if (nameScore + codeScore > bestScore) {
+                bestScore = nameScore + codeScore;
+                bestRow = rowIndex;
+            }
+        }
+    }
+
+    return bestRow;
+}
+
+function findBestDeviceNameCol(sheet, headerRow, startCol, colCount) {
+    var bestCol = -1;
+    var bestScore = 0;
+
+    for (var c = 1; c <= colCount; c++) {
+        var text = simplifyText(sheet.Cells.Item(headerRow, startCol + c - 1).Value2);
+        var score = getNameHeaderScore(text);
+
+        if (score > bestScore) {
+            bestScore = score;
+            bestCol = c;
+        }
+    }
+
+    return bestCol;
+}
+
+function findBestDeviceCodeCol(sheet, headerRow, startCol, colCount) {
+    var bestCol = -1;
+    var bestScore = 0;
+
+    for (var c = 1; c <= colCount; c++) {
+        var text = simplifyText(sheet.Cells.Item(headerRow, startCol + c - 1).Value2);
+        var score = getCodeHeaderScore(text);
+
+        if (score > bestScore) {
+            bestScore = score;
+            bestCol = c;
+        }
+    }
+
+    return bestCol;
+}
+
+function getNameHeaderScore(text) {
+    if (text === "设备名称") {
+        return 100;
+    }
+
+    if (text === "设备名") {
+        return 90;
+    }
+
+    if (text.indexOf("设备名称") >= 0) {
+        return 80;
+    }
+
+    if (text.indexOf("设备名") >= 0) {
+        return 70;
+    }
+
+    if (text === "名称") {
+        return 20;
+    }
+
+    return 0;
+}
+
+function getCodeHeaderScore(text) {
+    if (text === "设备编码") {
+        return 100;
+    }
+
+    if (text === "设备编号") {
+        return 95;
+    }
+
+    if (text === "设备号") {
+        return 90;
+    }
+
+    if (text === "资产编码") {
+        return 80;
+    }
+
+    if (text.indexOf("设备编码") >= 0) {
+        return 70;
+    }
+
+    if (text.indexOf("设备编号") >= 0) {
+        return 65;
+    }
+
+    if (text.indexOf("设备号") >= 0) {
+        return 60;
+    }
+
+    if (text.indexOf("资产编码") >= 0) {
+        return 50;
+    }
+
+    if (text === "编码") {
+        return 10;
+    }
+
+    if (text === "编号") {
+        return 10;
+    }
+
+    return 0;
+}
+
+// ===============================
+// 工具函数
+// ===============================
+
+function isExcelFile(filePath) {
+    var lower = String(filePath).toLowerCase();
+
+    if (lower.indexOf("~$") >= 0) {
+        return false;
+    }
+
+    if (rightText(lower, 4) === ".xls") {
+        return true;
+    }
+
+    if (rightText(lower, 5) === ".xlsx") {
+        return true;
+    }
+
+    if (rightText(lower, 5) === ".xlsm") {
+        return true;
+    }
+
+    return false;
+}
+
+function normalizeDeviceCode(code) {
+    var text = getCellText(code);
+
+    text = replaceText(text, " ", "");
+    text = replaceText(text, "　", "");
+    text = replaceText(text, "-", "");
+    text = replaceText(text, "－", "");
+    text = text.toLowerCase();
+
+    if (rightText(text, 2) === ".0") {
+        text = text.substring(0, text.length - 2);
+    }
+
+    return text;
+}
+
+function getCellText(value) {
+    if (value === null || value === undefined) {
+        return "";
+    }
+
+    var text = String(value);
+
+    while (text.length > 0 && isSpace(text.charAt(0))) {
+        text = text.substring(1);
+    }
+
+    while (text.length > 0 && isSpace(text.charAt(text.length - 1))) {
+        text = text.substring(0, text.length - 1);
+    }
+
+    return text;
+}
+
+function getCellDisplayText(cell) {
+    try {
+        var text = getCellText(cell.Text);
+
+        if (text !== "") {
+            return text;
+        }
+    } catch (e) {
+    }
+
+    return getCellText(cell.Value2);
+}
+
+function isSpace(ch) {
+    return ch === " " || ch === "　" || ch === "\t" || ch === "\n" || ch === "\r";
+}
+
+function simplifyText(text) {
+    text = getCellText(text);
+    text = replaceText(text, " ", "");
+    text = replaceText(text, "　", "");
+    text = replaceText(text, ":", "");
+    text = replaceText(text, "：", "");
+    return text.toLowerCase();
+}
+
+function replaceText(text, oldText, newText) {
+    while (text.indexOf(oldText) >= 0) {
+        text = text.replace(oldText, newText);
+    }
+
+    return text;
+}
+
+function rightText(text, count) {
+    text = String(text);
+
+    if (text.length < count) {
+        return text;
+    }
+
+    return text.substring(text.length - count);
+}
+
+function setColumnAsText(sheet, colIndex) {
+    if (colIndex < 1) {
+        return;
+    }
+
+    try {
+        sheet.Columns.Item(colIndex).NumberFormat = "@";
+    } catch (e1) {
+        try {
+            sheet.Columns(colIndex).NumberFormat = "@";
+        } catch (e2) {
+        }
+    }
+}
+
+function removeShapeByName(sheet, shapeName) {
+    try {
+        sheet.Shapes.Item(shapeName).Delete();
+    } catch (e1) {
+        try {
+            for (var i = sheet.Shapes.Count; i >= 1; i--) {
+                var shape = sheet.Shapes.Item(i);
+
+                if (String(shape.Name) === shapeName) {
+                    shape.Delete();
+                }
+            }
+        } catch (e2) {
+        }
+    }
+}
+
+function rewriteCodeColumnWithDisplayedText(sourceSheet, sourceStartRow, sourceCodeCol, targetSheet, targetStartRow, targetCodeCol, rowCount) {
+    if (targetCodeCol < 1 || sourceCodeCol < 1) {
+        return;
+    }
+
+    setColumnAsText(targetSheet, targetCodeCol);
+
+    for (var r = 0; r < rowCount; r++) {
+        var text = getCellDisplayText(sourceSheet.Cells.Item(sourceStartRow + r, sourceCodeCol));
+        targetSheet.Cells.Item(targetStartRow + r, targetCodeCol).Value2 = text;
+    }
+}
+
+function copyHeaderFormatOnly(sourceSheet, sourceHeaderRow, sourceStartCol, colCount, targetSheet, targetHeaderRow, targetStartCol) {
+    try {
+        var sourceHeader = sourceSheet.Range(
+            sourceSheet.Cells.Item(sourceHeaderRow, sourceStartCol),
+            sourceSheet.Cells.Item(sourceHeaderRow, sourceStartCol + colCount - 1)
+        );
+        var targetHeader = targetSheet.Range(
+            targetSheet.Cells.Item(targetHeaderRow, targetStartCol),
+            targetSheet.Cells.Item(targetHeaderRow, targetStartCol + colCount - 1)
+        );
+
+        sourceHeader.Copy(targetHeader);
+    } catch (e) {
+    }
+}
+
+function getSmartUsedRange(sheet) {
+    return sheet.UsedRange;
+}
+
+function getSheetByNameInWorkbook(workbook, sheetName) {
+    try {
+        return workbook.Worksheets.Item(sheetName);
+    } catch (e) {
+        return null;
+    }
+}
+
+function getLatestSheetByBaseName(workbook, baseName) {
+    var direct = getSheetByNameInWorkbook(workbook, baseName);
+
+    if (direct !== null) {
+        return direct;
+    }
+
+    var bestSheet = null;
+    var bestIndex = -1;
+
+    try {
+        for (var i = 1; i <= workbook.Worksheets.Count; i++) {
+            var sheet = workbook.Worksheets.Item(i);
+            var name = String(sheet.Name);
+
+            if (name.indexOf(baseName) === 0) {
+                var suffix = name.substring(baseName.length);
+                var index = parseInt(suffix, 10);
+
+                if (!isNaN(index) && index > bestIndex) {
+                    bestIndex = index;
+                    bestSheet = sheet;
+                }
+            }
+        }
+    } catch (e) {
+    }
+
+    return bestSheet;
+}
+
+function getNewSheetNameInWorkbook(workbook, baseName) {
+    var name = baseName;
+    var index = 1;
+
+    while (getSheetByNameInWorkbook(workbook, name) !== null) {
+        name = baseName + index;
+        index = index + 1;
+    }
+
+    return name;
+}
