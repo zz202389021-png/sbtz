@@ -1,0 +1,127 @@
+function 导出图片_修复版() {
+    // ==================== 请修改以下配置 ====================
+    var savePath = "C:\\图片导出\\";
+    var 图片表头 = "实物照片";
+    var 命名表头 = "设备编码";
+
+    var targetPixelWidth = 1279;
+    var targetPixelHeight = 1706;
+    // =======================================================
+
+    var dpi = 96;
+    var targetWidth = targetPixelWidth * 72 / dpi;
+    var targetHeight = targetPixelHeight * 72 / dpi;
+
+    var ws = ActiveSheet;
+    var shapes = ws.Shapes;
+
+    var 图片列号 = -1;
+    var 命名列号 = -1;
+    for (var col = 1; col <= ws.UsedRange.Columns.Count; col++) {
+        var header = ws.Cells(1, col).Text;
+        if (header == 图片表头) 图片列号 = col;
+        if (header == 命名表头) 命名列号 = col;
+    }
+    if (图片列号 == -1) { MsgBox("未找到列名 '" + 图片表头 + "'，请检查表头名称！"); return; }
+    if (命名列号 == -1) { MsgBox("未找到列名 '" + 命名表头 + "'，请检查表头名称！"); return; }
+
+    if (savePath.charAt(savePath.length - 1) != "\\") savePath += "\\";
+    if (Dir(savePath, 16) == "") {
+        try {
+            MkDir(savePath);
+        } catch (e) {
+            MsgBox("文件夹创建失败，请手动创建该路径。\n错误信息：" + e.message);
+            return;
+        }
+    }
+
+    // 先收集图片，避免导出过程中新增/删除临时图表影响 Shapes 遍历。
+    var 图片列表 = [];
+    for (var i = 1; i <= shapes.Count; i++) {
+        var pic = shapes.Item(i);
+        if (pic.Type != 13) continue;
+
+        var picRow = pic.TopLeftCell.Row;
+        if (picRow == 1) continue;
+
+        var picCol = pic.TopLeftCell.Column;
+        if (picCol != 图片列号) continue;
+
+        var nameCell = ws.Cells(picRow, 命名列号);
+        var baseName = cleanFileName(nameCell.Text);
+        if (baseName == "") continue;
+
+        图片列表.push({
+            pic: pic,
+            row: picRow,
+            baseName: baseName
+        });
+    }
+
+    var 导出计数 = 0;
+    var 跳过计数 = 0;
+    var nameUsed = {};
+
+    for (var n = 0; n < 图片列表.length; n++) {
+        var item = 图片列表[n];
+        var picObj = item.pic;
+        var originalWidth = picObj.Width;
+        var originalHeight = picObj.Height;
+        var chartObj = null;
+
+        try {
+            picObj.Width = targetWidth;
+            picObj.Height = targetHeight;
+            picObj.CopyPicture();
+
+            chartObj = ws.ChartObjects().Add(0, 0, picObj.Width, picObj.Height);
+            var ct = chartObj.Chart;
+            ct.Paste();
+
+            var fullPath = buildUniquePath(savePath, item.baseName, item.row, nameUsed);
+            ct.Export(fullPath, "jpg");
+
+            导出计数++;
+        } catch (e) {
+            跳过计数++;
+        }
+
+        try {
+            if (chartObj != null) chartObj.Delete();
+        } catch (deleteError) {}
+
+        try {
+            picObj.Width = originalWidth;
+            picObj.Height = originalHeight;
+        } catch (resetError) {}
+    }
+
+    MsgBox("导出完成！成功导出 " + 导出计数 + " 张图片，跳过 " + 跳过计数 + " 张。\n保存位置：" + savePath);
+}
+
+function cleanFileName(text) {
+    if (text == null) return "";
+    var name = String(text);
+    name = name.replace(/^\s+|\s+$/g, "");
+    name = name.replace(/[\\/:*?"<>|]/g, "_");
+    return name;
+}
+
+function buildUniquePath(savePath, baseName, rowNumber, nameUsed) {
+    var key = baseName.toLowerCase();
+    var count = nameUsed[key] || 0;
+    nameUsed[key] = count + 1;
+
+    var candidateName = baseName;
+    if (count > 0) {
+        candidateName = baseName + "_第" + rowNumber + "行_" + (count + 1);
+    }
+
+    var fullPath = savePath + candidateName + ".jpg";
+    var diskCount = count + 1;
+    while (Dir(fullPath) != "") {
+        diskCount++;
+        fullPath = savePath + baseName + "_第" + rowNumber + "行_" + diskCount + ".jpg";
+    }
+    return fullPath;
+}
