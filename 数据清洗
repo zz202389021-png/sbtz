@@ -1,0 +1,219 @@
+// WPS 表格 JS 宏：从所选工作簿提取资产名称和资产编码。
+// 一个单元格中的多个编码会拆成多行；所有输出编码统一为 10 位文本。
+
+var ASSET_SUB_SHEET_NAME = "资产名称编码子表";
+
+function main() {
+    extractAssetNameAndCode();
+}
+
+function extractAssetNameAndCode() {
+    var filePath = selectOneExcelFile("请选择需要提取资产名称和资产编码的 Excel 文件");
+    if (filePath === "") {
+        return;
+    }
+
+    var targetBook = Application.ActiveWorkbook;
+    if (samePath(filePath, targetBook.FullName)) {
+        alert("请不要选择当前的数据清洗工作簿，请选择原始数据文件。");
+        return;
+    }
+
+    var sourceBook = null;
+    Application.ScreenUpdating = false;
+    Application.DisplayAlerts = false;
+
+    try {
+        sourceBook = Application.Workbooks.Open(filePath);
+        var sourceSheet = getFirstDataSheet(sourceBook);
+        if (sourceSheet === null) {
+            alert("所选文件中没有找到有效数据表。");
+            return;
+        }
+
+        var usedRange = sourceSheet.UsedRange;
+        var headerInfo = findAssetHeader(sourceSheet, usedRange);
+        if (headerInfo === null) {
+            alert("未找到“资产名称/设备名称”和“资产编码/设备编码”表头。");
+            return;
+        }
+
+        var outputRows = [];
+        var endRow = usedRange.Row + usedRange.Rows.Count - 1;
+        for (var row = headerInfo.headerRow + 1; row <= endRow; row++) {
+            var assetName = getCellDisplayText(sourceSheet.Cells.Item(row, headerInfo.nameCol));
+            var rawCode = getCellDisplayText(sourceSheet.Cells.Item(row, headerInfo.codeCol));
+            var codes = splitAndNormalizeAssetCodes(rawCode);
+
+            for (var i = 0; i < codes.length; i++) {
+                outputRows.push([assetName, codes[i]]);
+            }
+        }
+
+        if (outputRows.length === 0) {
+            alert("没有提取到有效的资产编码。资产编码必须包含数字。");
+            return;
+        }
+
+        var resultSheet = targetBook.Worksheets.Add();
+        resultSheet.Name = getNewSheetName(targetBook, ASSET_SUB_SHEET_NAME);
+        setColumnAsText(resultSheet, 2);
+        resultSheet.Cells.Item(1, 1).Value2 = "资产名称";
+        writeTextCell(resultSheet, 1, 2, "资产编码");
+
+        var resultRange = resultSheet.Range(
+            resultSheet.Cells.Item(2, 1),
+            resultSheet.Cells.Item(outputRows.length + 1, 2)
+        );
+        resultRange.Value2 = outputRows;
+
+        // 再逐格写入编码，保证 WPS 不会把前导 0 转成数值。
+        for (var outputRow = 0; outputRow < outputRows.length; outputRow++) {
+            writeTextCell(resultSheet, outputRow + 2, 2, outputRows[outputRow][1]);
+        }
+
+        resultSheet.Activate();
+        alert("提取完成：共生成 " + outputRows.length + " 条资产名称与资产编码对应关系。\n结果表：" + resultSheet.Name);
+    } catch (e) {
+        alert("提取失败：" + (e.message || e));
+    } finally {
+        if (sourceBook !== null) {
+            sourceBook.Close(false);
+        }
+        Application.DisplayAlerts = true;
+        Application.ScreenUpdating = true;
+    }
+}
+
+function selectOneExcelFile(titleText) {
+    var dialog = Application.FileDialog(3);
+    dialog.Title = titleText;
+    dialog.AllowMultiSelect = false;
+    if (dialog.Show() !== -1) {
+        return "";
+    }
+    return String(dialog.SelectedItems.Item(1));
+}
+
+function getFirstDataSheet(book) {
+    for (var i = 1; i <= book.Worksheets.Count; i++) {
+        var sheet = book.Worksheets.Item(i);
+        var usedRange = sheet.UsedRange;
+        if (usedRange !== null && usedRange.Rows.Count > 1 && usedRange.Columns.Count > 1) {
+            return sheet;
+        }
+    }
+    return null;
+}
+
+function findAssetHeader(sheet, usedRange) {
+    var startRow = usedRange.Row;
+    var startCol = usedRange.Column;
+    var maxRows = Math.min(usedRange.Rows.Count, 20);
+    var colCount = usedRange.Columns.Count;
+
+    for (var r = 0; r < maxRows; r++) {
+        var nameCol = -1;
+        var codeCol = -1;
+        for (var c = 0; c < colCount; c++) {
+            var text = normalizeHeader(sheet.Cells.Item(startRow + r, startCol + c).Value2);
+            if (nameCol === -1 && (text === "资产名称" || text === "设备名称" || text.indexOf("资产名称") >= 0 || text.indexOf("设备名称") >= 0)) {
+                nameCol = startCol + c;
+            }
+            if (codeCol === -1 && (text === "资产编码" || text === "设备编码" || text.indexOf("资产编码") >= 0 || text.indexOf("设备编码") >= 0)) {
+                codeCol = startCol + c;
+            }
+        }
+        if (nameCol !== -1 && codeCol !== -1) {
+            return { headerRow: startRow + r, nameCol: nameCol, codeCol: codeCol };
+        }
+    }
+    return null;
+}
+
+function splitAndNormalizeAssetCodes(value) {
+    var text = String(value === null || value === undefined ? "" : value);
+    // 先去掉 Excel 将整数显示成“123.0”的尾部小数。
+    text = text.replace(/(\d+)\.0\b/g, "$1");
+    var groups = text.match(/\d+/g);
+    if (groups === null) {
+        return [];
+    }
+
+    var result = [];
+    for (var i = 0; i < groups.length; i++) {
+        var digits = groups[i];
+        // 连续写入的 20、30 位编码按每 10 位拆开。
+        if (digits.length > 10) {
+            for (var start = 0; start < digits.length; start += 10) {
+                var part = digits.substring(start, start + 10);
+                if (part.length === 10) {
+                    result.push(part);
+                } else {
+                    result.push(leftPadToTen(part));
+                }
+            }
+        } else {
+            result.push(leftPadToTen(digits));
+        }
+    }
+    return result;
+}
+
+function leftPadToTen(value) {
+    var text = String(value);
+    while (text.length < 10) {
+        text = "0" + text;
+    }
+    return text;
+}
+
+function getCellDisplayText(cell) {
+    try {
+        var text = String(cell.Text);
+        if (text !== "") {
+            return text;
+        }
+    } catch (e) {
+    }
+    return cell.Value2 === null || cell.Value2 === undefined ? "" : String(cell.Value2);
+}
+
+function normalizeHeader(value) {
+    return String(value === null || value === undefined ? "" : value)
+        .replace(/[\s\r\n\t（）()]/g, "")
+        .toLowerCase();
+}
+
+function setColumnAsText(sheet, colIndex) {
+    sheet.Columns.Item(colIndex).NumberFormat = "@";
+}
+
+function writeTextCell(sheet, rowIndex, colIndex, value) {
+    var cell = sheet.Cells.Item(rowIndex, colIndex);
+    cell.NumberFormat = "@";
+    cell.Value2 = String(value);
+}
+
+function getNewSheetName(book, baseName) {
+    var name = baseName;
+    var index = 1;
+    while (sheetExists(book, name)) {
+        index++;
+        name = baseName + index;
+    }
+    return name;
+}
+
+function sheetExists(book, name) {
+    try {
+        book.Worksheets.Item(name);
+        return true;
+    } catch (e) {
+        return false;
+    }
+}
+
+function samePath(path1, path2) {
+    return String(path1).toLowerCase() === String(path2).toLowerCase();
+}
