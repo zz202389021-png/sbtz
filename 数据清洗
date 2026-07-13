@@ -133,6 +133,8 @@ function findAssetHeader(sheet, usedRange) {
 
 function splitAndNormalizeAssetCodes(value) {
     var text = String(value === null || value === undefined ? "" : value);
+    // 删除括号及其中的数量、说明，避免把“（1个）”这类说明当成资产编码。
+    text = text.replace(/（[^）]*）|\([^)]*\)/g, "");
     // 先去掉 Excel 将整数显示成“123.0”的尾部小数。
     text = text.replace(/(\d+)\.0\b/g, "$1");
     var groups = text.match(/\d+/g);
