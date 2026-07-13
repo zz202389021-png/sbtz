@@ -1,0 +1,253 @@
+// WPS 表格 JS 宏：选择多个工作簿并合并第一个有效工作表。
+// 输出只保留一行表头；后续文件按表头名称匹配列，第一份文件的表头为准。
+
+var SUMMARY_SHEET_NAME = "合并汇总表";
+
+function main() {
+    mergeExcelFiles();
+}
+
+function mergeExcelFiles() {
+    var fileList = selectExcelFiles();
+    if (!fileList || fileList.length === 0) {
+        return;
+    }
+
+    var targetBook = Application.ActiveWorkbook;
+    var resultSheet = targetBook.Worksheets.Add();
+    resultSheet.Name = getNewSheetNameInWorkbook(targetBook, SUMMARY_SHEET_NAME);
+
+    var targetRow = 1;
+    var fileCount = 0;
+    var dataRowCount = 0;
+    var resultHeaders = null;
+
+    Application.ScreenUpdating = false;
+    Application.DisplayAlerts = false;
+
+    try {
+        for (var i = 0; i < fileList.length; i++) {
+            var filePath = String(fileList[i]);
+            if (!isExcelFile(filePath) || samePath(filePath, targetBook.FullName)) {
+                continue;
+            }
+
+            var sourceBook = null;
+            try {
+                sourceBook = Application.Workbooks.Open(filePath);
+                var sourceSheet = getFirstDataSheet(sourceBook);
+                if (sourceSheet === null) {
+                    continue;
+                }
+
+                var usedRange = getSmartUsedRange(sourceSheet);
+                if (usedRange === null || usedRange.Rows.Count < 2) {
+                    continue;
+                }
+
+                var sourceValues = rangeToMatrix(usedRange);
+                var headerIndex = findHeaderRow(sourceValues);
+                if (headerIndex === -1) {
+                    continue;
+                }
+
+                var sourceHeaders = toHeaderArray(sourceValues[headerIndex]);
+                if (countNonEmpty(sourceHeaders) < 2) {
+                    continue;
+                }
+
+                if (resultHeaders === null) {
+                    resultHeaders = sourceHeaders;
+                    writeMatrix(resultSheet, targetRow, 1, [resultHeaders]);
+                    targetRow++;
+                }
+
+                var headerMap = buildHeaderMap(sourceHeaders);
+                var outputRows = [];
+                for (var r = headerIndex + 1; r < sourceValues.length; r++) {
+                    if (!rowHasData(sourceValues[r])) {
+                        continue;
+                    }
+                    outputRows.push(mapRowToResult(sourceValues[r], resultHeaders, headerMap));
+                }
+
+                if (outputRows.length > 0) {
+                    writeMatrix(resultSheet, targetRow, 1, outputRows);
+                    targetRow += outputRows.length;
+                    dataRowCount += outputRows.length;
+                    fileCount++;
+                }
+            } catch (innerError) {
+                // 单个文件异常时跳过，继续合并其余文件。
+            } finally {
+                if (sourceBook !== null) {
+                    sourceBook.Close(false);
+                }
+            }
+        }
+
+        if (resultHeaders === null) {
+            resultSheet.Delete();
+            alert("未在所选文件中找到可合并的数据表。");
+            return;
+        }
+
+        resultSheet.Activate();
+        alert("合并完成：" + fileCount + " 个文件，" + dataRowCount + " 条数据。结果表只保留一个字段表头。");
+    } catch (e) {
+        alert("合并失败：" + (e.message || e));
+    } finally {
+        Application.DisplayAlerts = true;
+        Application.ScreenUpdating = true;
+    }
+}
+
+function selectExcelFiles() {
+    var dialog = Application.FileDialog(3);
+    dialog.Title = "请选择需要合并的 Excel 文件";
+    dialog.AllowMultiSelect = true;
+    if (dialog.Show() !== -1) {
+        return [];
+    }
+
+    var files = [];
+    for (var i = 1; i <= dialog.SelectedItems.Count; i++) {
+        files.push(dialog.SelectedItems.Item(i));
+    }
+    return files;
+}
+
+function getFirstDataSheet(book) {
+    for (var i = 1; i <= book.Worksheets.Count; i++) {
+        var sheet = book.Worksheets.Item(i);
+        var usedRange = getSmartUsedRange(sheet);
+        if (usedRange !== null && usedRange.Rows.Count > 1 && usedRange.Columns.Count > 1) {
+            return sheet;
+        }
+    }
+    return null;
+}
+
+function getSmartUsedRange(sheet) {
+    var range = sheet.UsedRange;
+    if (range === null || range.Rows.Count === 0 || range.Columns.Count === 0) {
+        return null;
+    }
+    return range;
+}
+
+function rangeToMatrix(range) {
+    var values = range.Value2;
+    if (range.Rows.Count === 1 && range.Columns.Count === 1) {
+        return [[values]];
+    }
+    if (range.Rows.Count === 1) {
+        return [values];
+    }
+    if (range.Columns.Count === 1) {
+        var singleColumn = [];
+        for (var i = 0; i < values.length; i++) {
+            singleColumn.push([values[i]]);
+        }
+        return singleColumn;
+    }
+    return values;
+}
+
+function findHeaderRow(rows) {
+    var limit = Math.min(rows.length, 10);
+    for (var i = 0; i < limit; i++) {
+        if (countNonEmpty(toHeaderArray(rows[i])) >= 2) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+function toHeaderArray(row) {
+    var headers = [];
+    for (var i = 0; i < row.length; i++) {
+        headers.push(row[i] === null || row[i] === undefined ? "" : String(row[i]));
+    }
+    return headers;
+}
+
+function buildHeaderMap(headers) {
+    var map = {};
+    for (var i = 0; i < headers.length; i++) {
+        var key = normalizeHeader(headers[i]);
+        if (key !== "" && map[key] === undefined) {
+            map[key] = i;
+        }
+    }
+    return map;
+}
+
+function mapRowToResult(sourceRow, resultHeaders, headerMap) {
+    var resultRow = [];
+    for (var i = 0; i < resultHeaders.length; i++) {
+        var index = headerMap[normalizeHeader(resultHeaders[i])];
+        resultRow.push(index === undefined ? "" : sourceRow[index]);
+    }
+    return resultRow;
+}
+
+function normalizeHeader(value) {
+    return String(value || "").replace(/[\s\r\n\t（）()]/g, "").toLowerCase();
+}
+
+function rowHasData(row) {
+    for (var i = 0; i < row.length; i++) {
+        if (row[i] !== null && row[i] !== undefined && String(row[i]).replace(/\s/g, "") !== "") {
+            return true;
+        }
+    }
+    return false;
+}
+
+function countNonEmpty(row) {
+    var count = 0;
+    for (var i = 0; i < row.length; i++) {
+        if (normalizeHeader(row[i]) !== "") {
+            count++;
+        }
+    }
+    return count;
+}
+
+function writeMatrix(sheet, startRow, startCol, matrix) {
+    var rowCount = matrix.length;
+    var colCount = matrix[0].length;
+    var targetRange = sheet.Range(
+        sheet.Cells.Item(startRow, startCol),
+        sheet.Cells.Item(startRow + rowCount - 1, startCol + colCount - 1)
+    );
+    targetRange.Value2 = matrix;
+}
+
+function getNewSheetNameInWorkbook(book, baseName) {
+    var name = baseName;
+    var index = 1;
+    while (sheetExists(book, name)) {
+        index++;
+        name = baseName + index;
+    }
+    return name;
+}
+
+function sheetExists(book, name) {
+    try {
+        book.Worksheets.Item(name);
+        return true;
+    } catch (e) {
+        return false;
+    }
+}
+
+function samePath(path1, path2) {
+    return String(path1).toLowerCase() === String(path2).toLowerCase();
+}
+
+function isExcelFile(path) {
+    return /\.(xlsx|xlsm|xls)$/i.test(String(path));
+}
