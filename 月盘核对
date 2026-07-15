@@ -27,8 +27,8 @@ function runMonthlyCompare() {
     var result = wb.Worksheets.Add();
     result.Name = nextDiffSheetName(wb);
     writeTable(result, 1, 1, [[
-        "分拨", "设备名称", "资产表应盘数量", "资产表实盘数量",
-        "月盘表应盘数量", "月盘表实盘数量", "差异说明"
+        "分拨", "设备名称", "分拨表应盘数量", "分拨表实盘数量",
+        "系统表应盘数量", "系统表实盘数量", "差异说明"
     ]]);
     if (diffs.length > 0) writeTable(result, 2, 1, diffs);
     formatSheet(result);
@@ -100,12 +100,12 @@ function compareOneBranch(branchName, assetRows, monthlyRows, diffs) {
             pairedMonths[match] = true;
             diffs.push(makeDiff(branchName, asset, leftMonths[match], quantityReason(asset, leftMonths[match])));
         } else {
-            diffs.push(makeDiff(branchName, asset, null, "仅资产表有"));
+            diffs.push(makeDiff(branchName, asset, null, "仅分拨表有"));
         }
     }
 
     for (i = 0; i < leftMonths.length; i++) {
-        if (!pairedMonths[i]) diffs.push(makeDiff(branchName, null, leftMonths[i], "仅月盘表有"));
+        if (!pairedMonths[i]) diffs.push(makeDiff(branchName, null, leftMonths[i], "仅系统表有"));
     }
 }
 
