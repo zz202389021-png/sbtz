@@ -1,12 +1,12 @@
 function main() {
-    runMonthlyCompare();
+    runAggregateComparison();
 }
 
-function runMonthlyCompare() {
+function runAggregateComparison() {
     var wb = Application.ActiveWorkbook;
     var monthlySheet = getWorksheet(wb, "月盘核对");
     var monthlyRows;
-    var diffs = [];
+    var outputMap = {};
     var assetSheetCount = 0;
     var i = 0;
 
@@ -15,50 +15,105 @@ function runMonthlyCompare() {
         return;
     }
 
-    monthlyRows = readRows(monthlySheet, true);
+    monthlyRows = readMonthlyRows(monthlySheet);
     for (i = 1; i <= wb.Worksheets.Count; i++) {
         var sheet = wb.Worksheets.Item(i);
         if (sheet.Name !== "月盘核对" && !isDiffSheet(sheet.Name)) {
             assetSheetCount++;
-            compareAssetSheet(sheet, monthlyRows, diffs);
+            compareAssetSheet(sheet, monthlyRows, outputMap);
         }
     }
 
-    var result = wb.Worksheets.Add();
-    result.Name = nextDiffSheetName(wb);
-    writeTable(result, 1, 1, [[
-        "分拨", "设备名称", "分拨表应盘数量", "分拨表实盘数量",
-        "系统表应盘数量", "系统表实盘数量", "差异说明"
-    ]]);
-    if (diffs.length > 0) writeTable(result, 2, 1, diffs);
-    formatSheet(result);
-    alert("比对完成。\n参与资产子表：" + assetSheetCount + " 个\n差异记录：" + diffs.length + " 条\n结果表：" + result.Name);
+    var resultCount = createResultSheets(wb, outputMap);
+    alert("比对完成。\n参与资产子表：" + assetSheetCount + " 个\n生成差异表：" + resultCount + " 个");
 }
 
-function compareAssetSheet(sheet, monthlyRows, diffs) {
-    var assetRows = readRows(sheet, false);
-    var branchRows = [];
+function compareAssetSheet(sheet, monthlyRows, outputMap) {
+    var assetRows = readAssetRows(sheet);
+    var groupsByZone = {};
     var branchKey = normalizeBranch(sheet.Name);
     var i = 0;
 
     for (i = 0; i < monthlyRows.length; i++) {
-        if (normalizeBranch(monthlyRows[i].branch) === branchKey) branchRows.push(monthlyRows[i]);
+        var month = monthlyRows[i];
+        if (normalizeBranch(month.branch) === branchKey) {
+            var zoneKey = normalizeText(month.zone);
+            if (!groupsByZone[zoneKey]) groupsByZone[zoneKey] = { name: month.zone, rows: [] };
+            groupsByZone[zoneKey].rows.push(month);
+        }
     }
-    compareOneBranch(sheet.Name, assetRows, branchRows, diffs);
+
+    var foundZone = false;
+    for (var key in groupsByZone) {
+        if (groupsByZone.hasOwnProperty(key)) {
+            foundZone = true;
+            compareBranchInZone(groupsByZone[key].name, sheet.Name, assetRows, groupsByZone[key].rows, outputMap);
+        }
+    }
+    if (!foundZone && assetRows.length > 0) compareBranchInZone("未匹配营运区", sheet.Name, assetRows, [], outputMap);
 }
 
-function compareOneBranch(branchName, assetRows, monthlyRows, diffs) {
+function compareBranchInZone(zone, branch, assetRows, monthRows, outputMap) {
+    var assetGroups = aggregateByDevice(assetRows);
+    var monthGroups = aggregateByDevice(monthRows);
+    var processed = {};
+    var key;
+
+    for (key in assetGroups) {
+        if (assetGroups.hasOwnProperty(key)) {
+            processed[key] = true;
+            compareOneDeviceGroup(zone, branch, assetGroups[key], monthGroups[key], outputMap);
+        }
+    }
+    for (key in monthGroups) {
+        if (monthGroups.hasOwnProperty(key) && !processed[key]) compareOneDeviceGroup(zone, branch, null, monthGroups[key], outputMap);
+    }
+}
+
+function aggregateByDevice(rows) {
+    var groups = {};
+    var i = 0;
+    for (i = 0; i < rows.length; i++) {
+        var row = rows[i];
+        var key = normalizeDevice(row.device);
+        if (!groups[key]) groups[key] = { device: key, expected: 0, actual: 0, originals: [] };
+        groups[key].expected += numberValue(row.expected);
+        groups[key].actual += numberValue(row.actual);
+        groups[key].originals.push(row);
+    }
+    return groups;
+}
+
+function compareOneDeviceGroup(zone, branch, assetGroup, monthGroup, outputMap) {
+    var assetExpected = assetGroup ? assetGroup.expected : 0;
+    var assetActual = assetGroup ? assetGroup.actual : 0;
+    var monthExpected = monthGroup ? monthGroup.expected : 0;
+    var monthActual = monthGroup ? monthGroup.actual : 0;
+    var device = assetGroup ? assetGroup.device : monthGroup.device;
+
+    if (assetGroup && monthGroup && sameNumber(assetExpected, monthExpected) && sameNumber(assetActual, monthActual)) return;
+
+    if (assetGroup && monthGroup && assetGroup.originals.length > 5 && monthGroup.originals.length > 5) {
+        appendOutput(outputMap, zone, branch, [
+            device, assetExpected, assetActual, monthExpected, monthActual,
+            aggregateReason(assetExpected, assetActual, monthExpected, monthActual)
+        ]);
+    } else {
+        outputOriginalDifferences(zone, branch, assetGroup ? assetGroup.originals : [], monthGroup ? monthGroup.originals : [], outputMap);
+    }
+}
+
+function outputOriginalDifferences(zone, branch, assetRows, monthRows, outputMap) {
     var used = [];
     var i = 0;
     var j = 0;
-
-    for (i = 0; i < monthlyRows.length; i++) used.push(false);
+    for (i = 0; i < monthRows.length; i++) used.push(false);
 
     for (i = 0; i < assetRows.length; i++) {
         var asset = assetRows[i];
         var match = -1;
-        for (j = 0; j < monthlyRows.length; j++) {
-            if (!used[j] && sameDevice(asset, monthlyRows[j]) && sameValue(asset.expected, monthlyRows[j].expected) && sameValue(asset.actual, monthlyRows[j].actual)) {
+        for (j = 0; j < monthRows.length; j++) {
+            if (!used[j] && sameValue(asset.expected, monthRows[j].expected) && sameValue(asset.actual, monthRows[j].actual)) {
                 match = j;
                 break;
             }
@@ -66,69 +121,116 @@ function compareOneBranch(branchName, assetRows, monthlyRows, diffs) {
         if (match >= 0) used[match] = true;
     }
 
-    var leftAssets = [];
-    var secondUsed = [];
-    for (i = 0; i < monthlyRows.length; i++) secondUsed.push(false);
+    var leftoverAssets = [];
+    var exactUsed = [];
+    for (i = 0; i < monthRows.length; i++) exactUsed.push(false);
     for (i = 0; i < assetRows.length; i++) {
         asset = assetRows[i];
         match = -1;
-        for (j = 0; j < monthlyRows.length; j++) {
-            if (!secondUsed[j] && sameDevice(asset, monthlyRows[j]) && sameValue(asset.expected, monthlyRows[j].expected) && sameValue(asset.actual, monthlyRows[j].actual)) {
+        for (j = 0; j < monthRows.length; j++) {
+            if (!exactUsed[j] && sameValue(asset.expected, monthRows[j].expected) && sameValue(asset.actual, monthRows[j].actual)) {
                 match = j;
                 break;
             }
         }
-        if (match >= 0) secondUsed[match] = true;
-        else leftAssets.push(asset);
+        if (match >= 0) exactUsed[match] = true;
+        else leftoverAssets.push(asset);
     }
 
-    var leftMonths = [];
-    for (i = 0; i < monthlyRows.length; i++) if (!secondUsed[i]) leftMonths.push(monthlyRows[i]);
+    var leftoverMonths = [];
+    for (i = 0; i < monthRows.length; i++) if (!exactUsed[i]) leftoverMonths.push(monthRows[i]);
     var pairedMonths = [];
-    for (i = 0; i < leftMonths.length; i++) pairedMonths.push(false);
+    for (i = 0; i < leftoverMonths.length; i++) pairedMonths.push(false);
 
-    for (i = 0; i < leftAssets.length; i++) {
-        asset = leftAssets[i];
+    for (i = 0; i < leftoverAssets.length; i++) {
+        asset = leftoverAssets[i];
         match = -1;
-        for (j = 0; j < leftMonths.length; j++) {
-            if (!pairedMonths[j] && sameDevice(asset, leftMonths[j])) {
+        for (j = 0; j < leftoverMonths.length; j++) {
+            if (!pairedMonths[j]) {
                 match = j;
                 break;
             }
         }
         if (match >= 0) {
             pairedMonths[match] = true;
-            diffs.push(makeDiff(branchName, asset, leftMonths[match], quantityReason(asset, leftMonths[match])));
+            appendOutput(outputMap, zone, branch, [asset.device, asset.expected, asset.actual, leftoverMonths[match].expected, leftoverMonths[match].actual, valueReason(asset, leftoverMonths[match])]);
         } else {
-            diffs.push(makeDiff(branchName, asset, null, "仅分拨表有"));
+            appendOutput(outputMap, zone, branch, [asset.device, asset.expected, asset.actual, "", "", "仅资产表有"]);
         }
     }
 
-    for (i = 0; i < leftMonths.length; i++) {
-        if (!pairedMonths[i]) diffs.push(makeDiff(branchName, null, leftMonths[i], "仅系统表有"));
+    for (i = 0; i < leftoverMonths.length; i++) {
+        if (!pairedMonths[i]) appendOutput(outputMap, zone, branch, [leftoverMonths[i].device, "", "", leftoverMonths[i].expected, leftoverMonths[i].actual, "仅月盘表有"]);
     }
 }
 
-function readRows(sheet, needBranch) {
+function appendOutput(outputMap, zone, branch, values) {
+    var key = normalizeText(zone);
+    if (!outputMap[key]) outputMap[key] = { zone: zone, rows: [] };
+    outputMap[key].rows.push([zone, branch, values[0], values[1], values[2], values[3], values[4], values[5]]);
+}
+
+function createResultSheets(wb, outputMap) {
+    var count = 0;
+    for (var key in outputMap) {
+        if (outputMap.hasOwnProperty(key) && outputMap[key].rows.length > 0) {
+            var result = wb.Worksheets.Add();
+            result.Name = nextDiffSheetName(wb, outputMap[key].zone);
+            writeTable(result, 1, 1, [["营运区", "分拨", "设备名称", "资产表应盘数量", "资产表实盘数量", "月盘表应盘数量", "月盘表实盘数量", "差异说明"]]);
+            writeTable(result, 2, 1, outputMap[key].rows);
+            formatSheet(result);
+            count++;
+        }
+    }
+    return count;
+}
+
+function aggregateReason(assetExpected, assetActual, monthExpected, monthActual) {
+    var parts = [];
+    if (!sameNumber(assetExpected, monthExpected)) parts.push("应盘数量加总不同");
+    if (!sameNumber(assetActual, monthActual)) parts.push("实盘数量加总不同");
+    return parts.join("；");
+}
+
+function valueReason(asset, month) {
+    var parts = [];
+    if (!sameValue(asset.expected, month.expected)) parts.push("应盘数量不同");
+    if (!sameValue(asset.actual, month.actual)) parts.push("实盘数量不同");
+    return parts.join("；");
+}
+
+function readMonthlyRows(sheet) {
+    return readRows(sheet, true);
+}
+
+function readAssetRows(sheet) {
+    return readRows(sheet, false);
+}
+
+function readRows(sheet, needZoneAndBranch) {
     var used = sheet.UsedRange;
-    var rows = used.Rows.Count;
-    var cols = used.Columns.Count;
+    var rowCount = used.Rows.Count;
+    var colCount = used.Columns.Count;
     var matrix;
     var map;
     var result = [];
     var r = 0;
 
-    if (rows < 2 || cols < 1) return result;
-    matrix = toMatrix(sheet.Range(sheet.Cells(1, 1), sheet.Cells(rows, cols)).Value2, rows, cols);
+    if (rowCount < 2 || colCount < 1) return result;
+    matrix = toMatrix(sheet.Range(sheet.Cells(1, 1), sheet.Cells(rowCount, colCount)).Value2, rowCount, colCount);
     map = headerMap(matrix[0]);
     assertHeader(map, "设备名称", sheet.Name);
     assertHeader(map, "应盘数量", sheet.Name);
     assertHeader(map, "实盘数量", sheet.Name);
-    if (needBranch) assertHeader(map, "分拨", sheet.Name);
+    if (needZoneAndBranch) {
+        assertHeader(map, "营运区", sheet.Name);
+        assertHeader(map, "分拨", sheet.Name);
+    }
 
     for (r = 1; r < matrix.length; r++) {
         if (!blankRow(matrix[r])) {
             result.push({
+                zone: valueAt(matrix[r], map, "营运区"),
                 branch: valueAt(matrix[r], map, "分拨"),
                 device: valueAt(matrix[r], map, "设备名称"),
                 expected: valueAt(matrix[r], map, "应盘数量"),
@@ -137,28 +239,6 @@ function readRows(sheet, needBranch) {
         }
     }
     return result;
-}
-
-function makeDiff(branch, asset, month, reason) {
-    var device = asset ? asset.device : month.device;
-    return [branch, device, asset ? asset.expected : "", asset ? asset.actual : "", month ? month.expected : "", month ? month.actual : "", reason];
-}
-
-function quantityReason(asset, month) {
-    var result = [];
-    if (!sameValue(asset.expected, month.expected)) result.push("应盘数量不同");
-    if (!sameValue(asset.actual, month.actual)) result.push("实盘数量不同");
-    return result.join("；");
-}
-
-function sameDevice(a, b) {
-    return normalizeText(a.device) === normalizeText(b.device);
-}
-
-function sameValue(a, b) {
-    if (isBlank(a) && isBlank(b)) return true;
-    if (!isNaN(Number(a)) && !isNaN(Number(b))) return Number(a) === Number(b);
-    return normalizeText(a) === normalizeText(b);
 }
 
 function headerMap(headers) {
@@ -185,27 +265,73 @@ function getWorksheet(wb, name) {
     try { return wb.Worksheets.Item(name); } catch (err) { return null; }
 }
 
-function nextDiffSheetName(wb) {
-    var n = 1;
-    while (getWorksheet(wb, "差异明细" + n)) n++;
-    return "差异明细" + n;
+function isDiffSheet(name) {
+    return /差异明细\d*$/.test(String(name));
 }
 
-function isDiffSheet(name) {
-    return /^差异明细\d+$/.test(String(name));
+function nextDiffSheetName(wb, zone) {
+    var base = String(zone) + "差异明细";
+    var n = 0;
+    var candidate = truncateSheetName(base, 0);
+    while (getWorksheet(wb, candidate)) {
+        n++;
+        candidate = truncateSheetName(base, n);
+    }
+    return candidate;
+}
+
+function truncateSheetName(base, suffixNumber) {
+    var suffix = suffixNumber > 0 ? String(suffixNumber) : "";
+    var maxBaseLength = 31 - suffix.length;
+    return String(base).substring(0, maxBaseLength) + suffix;
 }
 
 function normalizeBranch(value) {
     return normalizeText(value).replace(/中心$/, "");
 }
 
+function normalizeDevice(value) {
+    var text = normalizeText(value);
+    if (text.indexOf("塑料托盘") >= 0 || text.indexOf("塑料托盘换新") >= 0 || text.indexOf("托盘") >= 0) return "托盘";
+    if (text === "电动叉车" || text === "电动叉车（杭叉）") return "电动叉车";
+    return text;
+}
+
 function normalizeText(value) {
-    if (value === null || value === undefined) return "";
-    return String(value).replace(/\s+/g, "").toLowerCase();
+    var text = toFullWidth(value);
+    return text.replace(/[\s　]+/g, "").toLowerCase();
+}
+
+function toFullWidth(value) {
+    var source = value === null || value === undefined ? "" : String(value);
+    var result = "";
+    var i = 0;
+    for (i = 0; i < source.length; i++) {
+        var code = source.charCodeAt(i);
+        if (code === 32) result += String.fromCharCode(12288);
+        else if (code >= 33 && code <= 126) result += String.fromCharCode(code + 65248);
+        else result += source.charAt(i);
+    }
+    return result;
+}
+
+function numberValue(value) {
+    var n = Number(value);
+    return isNaN(n) ? 0 : n;
+}
+
+function sameNumber(a, b) {
+    return Number(a) === Number(b);
+}
+
+function sameValue(a, b) {
+    if (isBlank(a) && isBlank(b)) return true;
+    if (!isNaN(Number(a)) && !isNaN(Number(b))) return Number(a) === Number(b);
+    return normalizeText(a) === normalizeText(b);
 }
 
 function isBlank(value) {
-    return value === null || value === undefined || String(value).replace(/\s+/g, "") === "";
+    return value === null || value === undefined || String(value).replace(/[\s　]+/g, "") === "";
 }
 
 function blankRow(row) {
