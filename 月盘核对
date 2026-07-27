@@ -93,7 +93,7 @@ function compareOneDeviceGroup(zone, branch, assetGroup, monthGroup, outputMap) 
 
     if (assetGroup && monthGroup && sameNumber(assetExpected, monthExpected) && sameNumber(assetActual, monthActual)) return;
 
-    if (assetGroup && monthGroup && assetGroup.originals.length > 5 && monthGroup.originals.length > 5) {
+    if ((assetGroup && assetGroup.originals.length > 5) || (monthGroup && monthGroup.originals.length > 5)) {
         appendOutput(outputMap, zone, branch, [
             device, assetExpected, assetActual, monthExpected, monthActual,
             aggregateReason(assetExpected, assetActual, monthExpected, monthActual)
@@ -155,12 +155,12 @@ function outputOriginalDifferences(zone, branch, assetRows, monthRows, outputMap
             pairedMonths[match] = true;
             appendOutput(outputMap, zone, branch, [asset.device, asset.expected, asset.actual, leftoverMonths[match].expected, leftoverMonths[match].actual, valueReason(asset, leftoverMonths[match])]);
         } else {
-            appendOutput(outputMap, zone, branch, [asset.device, asset.expected, asset.actual, "", "", "仅资产表有"]);
+            appendOutput(outputMap, zone, branch, [asset.device, asset.expected, asset.actual, "", "", "仅分拨月盘数据有"]);
         }
     }
 
     for (i = 0; i < leftoverMonths.length; i++) {
-        if (!pairedMonths[i]) appendOutput(outputMap, zone, branch, [leftoverMonths[i].device, "", "", leftoverMonths[i].expected, leftoverMonths[i].actual, "仅月盘表有"]);
+        if (!pairedMonths[i]) appendOutput(outputMap, zone, branch, [leftoverMonths[i].device, "", "", leftoverMonths[i].expected, leftoverMonths[i].actual, "仅系统数据有"]);
     }
 }
 
@@ -176,7 +176,7 @@ function createResultSheets(wb, outputMap) {
         if (outputMap.hasOwnProperty(key) && outputMap[key].rows.length > 0) {
             var result = wb.Worksheets.Add();
             result.Name = nextDiffSheetName(wb, outputMap[key].zone);
-            writeTable(result, 1, 1, [["营运区", "分拨", "设备名称", "资产表应盘数量", "资产表实盘数量", "月盘表应盘数量", "月盘表实盘数量", "差异说明"]]);
+            writeTable(result, 1, 1, [["营运区", "分拨", "设备名称", "分拨月盘数据应盘数量", "分拨月盘数据实盘数量", "系统数据应盘数量", "系统数据实盘数量", "差异说明"]]);
             writeTable(result, 2, 1, outputMap[key].rows);
             formatSheet(result);
             count++;
@@ -215,6 +215,7 @@ function readRows(sheet, needZoneAndBranch) {
     var map;
     var result = [];
     var r = 0;
+    var lastDevice = "";
 
     if (rowCount < 2 || colCount < 1) return result;
     matrix = toMatrix(sheet.Range(sheet.Cells(1, 1), sheet.Cells(rowCount, colCount)).Value2, rowCount, colCount);
@@ -229,12 +230,18 @@ function readRows(sheet, needZoneAndBranch) {
 
     for (r = 1; r < matrix.length; r++) {
         if (!blankRow(matrix[r])) {
+            var device = valueAt(matrix[r], map, "设备名称");
+            var expected = valueAt(matrix[r], map, "应盘数量");
+            var actual = valueAt(matrix[r], map, "实盘数量");
+            if (!needZoneAndBranch && isBlank(device) && !isBlank(lastDevice) && (!isBlank(expected) || !isBlank(actual))) device = lastDevice;
+            if (!needZoneAndBranch && isBlank(device)) continue;
+            if (!isBlank(device)) lastDevice = device;
             result.push({
                 zone: valueAt(matrix[r], map, "营运区"),
                 branch: valueAt(matrix[r], map, "分拨"),
-                device: valueAt(matrix[r], map, "设备名称"),
-                expected: valueAt(matrix[r], map, "应盘数量"),
-                actual: valueAt(matrix[r], map, "实盘数量")
+                device: device,
+                expected: expected,
+                actual: actual
             });
         }
     }
@@ -291,10 +298,19 @@ function normalizeBranch(value) {
 }
 
 function normalizeDevice(value) {
-    var text = normalizeText(value);
+    var text = removeDeviceDetails(normalizeText(value));
     if (text.indexOf("塑料托盘") >= 0 || text.indexOf("塑料托盘换新") >= 0 || text.indexOf("托盘") >= 0) return "托盘";
     if (text === "电动叉车" || text === "电动叉车（杭叉）") return "电动叉车";
     return text;
+}
+
+function removeDeviceDetails(text) {
+    var bracket = text.indexOf("（");
+    var dash = text.indexOf("－");
+    var cut = text.length;
+    if (bracket >= 0 && bracket < cut) cut = bracket;
+    if (dash >= 0 && dash < cut) cut = dash;
+    return text.substring(0, cut);
 }
 
 function normalizeText(value) {
